@@ -87,7 +87,12 @@ export class AppLlmControl implements LlmControl {
     const out: ProviderEntry[] = [];
     for (const provider of this.all()) {
       const entry = CATALOG.find((item) => item.id === provider.id);
-      const kind = provider.kind === 'claude-cli' || provider.kind === 'codex-cli' ? 'subscription' : provider.apiKeySecret === undefined ? 'local' : 'api_key';
+      const kind =
+        provider.kind === 'claude-cli' || provider.kind === 'codex-cli' || provider.kind === 'agy-cli'
+          ? 'subscription'
+          : provider.apiKeySecret === undefined
+            ? 'local'
+            : 'api_key';
       const connected = active.has(provider.id);
       const key = saved.keys?.[provider.id];
       const status = !connected ? 'off' : key?.status ?? 'ok';

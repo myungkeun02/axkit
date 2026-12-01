@@ -69,6 +69,36 @@ describe('configureLlm with subscription CLIs', () => {
     ]);
   });
 
+  it('configures the agy CLI preset with S/A/B/C tier models without asking for an API key', async () => {
+    const prompter = createScriptedPrompter([presetIndex('agy-cli')]);
+    const checkCommand = vi.fn(async () => true);
+
+    const result = await configureLlm(prompter, new MemorySecretStore(), undefined, { checkCommand });
+
+    expect(checkCommand).toHaveBeenCalledWith('agy');
+    expect(prompter.remaining()).toBe(0);
+    expect(result.providers).toEqual([
+      { id: 'agy-cli', kind: 'agy-cli', command: 'agy', priceIn: 0, priceOut: 0 },
+    ]);
+    expect(result.routes).toEqual([
+      { providerId: 'agy-cli', model: 'gemini-4-neon-high', tiers: ['deep'], maxSensitivity: 'sensitive' },
+      { providerId: 'agy-cli', model: 'gemini-4-neon-medium', tiers: ['standard'], maxSensitivity: 'sensitive' },
+      { providerId: 'agy-cli', model: 'gemini-4-carbon-medium', tiers: ['fast'], maxSensitivity: 'sensitive' },
+      { providerId: 'agy-cli', model: 'gemini-4-neon-low', tiers: ['cheap'], maxSensitivity: 'sensitive' },
+    ]);
+    expect(prompter.said.join('\n')).not.toContain('찾지 못했어요');
+  });
+
+  it('warns when the agy CLI command is not installed', async () => {
+    const prompter = createScriptedPrompter([presetIndex('agy-cli')]);
+    const checkCommand = vi.fn(async () => false);
+
+    await configureLlm(prompter, new MemorySecretStore(), undefined, { checkCommand });
+
+    expect(checkCommand).toHaveBeenCalledWith('agy');
+    expect(prompter.said.join('\n')).toContain("'agy' 명령을 찾지 못했어요");
+  });
+
   it('shows the notice in English for an English setup', async () => {
     const existing = parseConfig({
       version: 1,

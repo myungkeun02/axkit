@@ -39,6 +39,27 @@ function claudeResult(text: string, inputTokens = 12, outputTokens = 7): string 
   return JSON.stringify({ result: text, usage: { input_tokens: inputTokens, output_tokens: outputTokens } });
 }
 
+function agyResult(
+  response: string,
+  overrides: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({
+    conversation_id: 'conv-123',
+    status: 'SUCCESS',
+    response,
+    duration_seconds: 3.5,
+    num_turns: 1,
+    usage: {
+      input_tokens: 9393,
+      output_tokens: 26,
+      thinking_tokens: 20,
+      cache_read_tokens: 0,
+      total_tokens: 9419,
+    },
+    ...overrides,
+  });
+}
+
 const CLAUDE_ARGS = [
   '-p',
   '--output-format',
@@ -233,8 +254,135 @@ describe('codex-cli provider', () => {
   });
 });
 
+describe('agy-cli provider', () => {
+  it('runs agy in headless print plan mode with closed stdin and parses JSON output', async () => {
+    const fake = fakeRunner({ stdout: agyResult('안녕하세요') });
+    const provider = createCliProvider({ id: 'agy', kind: 'agy-cli', run: fake.run });
+
+    const response = await provider.complete('gemini-4-neon-medium', request());
+
+    expect(fake.calls).toHaveLength(1);
+    const call = fake.calls[0]!;
+    expect(call.cmd).toBe('agy');
+    expect(call.stdin).toBe('');
+    expect(call.args[0]).toBe('--print');
+    expect(call.args[1]).toContain('Answer briefly.');
+    expect(call.args[1]).toContain('User: hello');
+    expect(call.args[1]).toContain('Assistant: hi');
+    expect(call.args[1]).toContain('User: again');
+    expect(call.args.slice(2)).toEqual(['--output-format', 'json', '--mode', 'plan', '--model', 'gemini-4-neon-medium']);
+    expect(call.opts.timeoutMs).toBe(120_000);
+    expect(response).toEqual({
+      text: '안녕하세요',
+      providerId: 'agy',
+      model: 'gemini-4-neon-medium',
+      usage: { inputTokens: 9393, outputTokens: 26, costUsd: 0 },
+    });
+  });
+
+  it('appends the JSON Schema instruction to the prompt argument', async () => {
+    const fake = fakeRunner({ stdout: agyResult('{"ok":true}') });
+    const provider = createCliProvider({ id: 'agy', kind: 'agy-cli', run: fake.run });
+    const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] };
+
+    await provider.complete('gemini-4-neon-high', request({ jsonSchema: schema }));
+
+    expect(fake.calls[0]?.stdin).toBe('');
+    expect(fake.calls[0]?.args[1]).toContain(
+      `Respond with a single JSON object that matches this JSON Schema:\n${JSON.stringify(schema)}`,
+    );
+  });
+
+  it('honours a custom command path, timeout, and missing usage fields', async () => {
+    const fake = fakeRunner({ stdout: JSON.stringify({ status: 'SUCCESS', response: 'ok' }) });
+    const provider = createCliProvider({
+      id: 'agy',
+      kind: 'agy-cli',
+      command: '/opt/homebrew/bin/agy',
+      timeoutMs: 8_000,
+      run: fake.run,
+    });
+
+    const response = await provider.complete('gemini-4-neon-low', request());
+
+    expect(fake.calls[0]?.cmd).toBe('/opt/homebrew/bin/agy');
+    expect(fake.calls[0]?.opts.timeoutMs).toBe(8_000);
+    expect(response.usage).toEqual({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  });
+
+  it('reports non-SUCCESS JSON status with clear error detail', async () => {
+    const fake = fakeRunner({
+      stdout: agyResult('', { status: 'ERROR', error: 'model unavailable' }),
+    });
+    const provider = createCliProvider({ id: 'agy', kind: 'agy-cli', run: fake.run });
+
+    await expect(provider.complete('gemini-4-neon-medium', request())).rejects.toThrow(
+      /Antigravity CLI failed with status ERROR: model unavailable/,
+    );
+  });
+
+  it('falls back to stderr when non-SUCCESS JSON status has no error field', async () => {
+    const fake = fakeRunner({
+      stdout: agyResult('', { status: 'FAILED' }),
+      stderr: 'upstream timeout',
+    });
+    const provider = createCliProvider({ id: 'agy', kind: 'agy-cli', run: fake.run });
+
+    await expect(provider.complete('gemini-4-neon-medium', request())).rejects.toThrow(
+      /Antigravity CLI failed with status FAILED: upstream timeout/,
+    );
+  });
+
+  it('reports a non-zero exit with truncated stderr and suggests agy login on sign-in failure', async () => {
+    const stderr = 'failure detail '.repeat(40);
+    const failedFake = fakeRunner({ code: 2, stderr });
+    const failedProvider = createCliProvider({ id: 'agy', kind: 'agy-cli', run: failedFake.run });
+
+    const error = await failedProvider.complete('gemini-4-neon-medium', request()).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain('Antigravity CLI failed with exit code 2');
+    expect(message).toContain(stderr.trim().slice(0, 200));
+    expect(message).not.toContain(stderr.trim().slice(0, 201));
+
+    const authFake = fakeRunner({
+      code: 1,
+      stderr: 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.',
+    });
+    const authProvider = createCliProvider({ id: 'agy', kind: 'agy-cli', run: authFake.run });
+    await expect(authProvider.complete('gemini-4-neon-medium', request())).rejects.toThrow(
+      /Antigravity CLI is not logged in.*`agy`/s,
+    );
+  });
+
+  it('rejects malformed JSON, unexpected payloads, and empty answers', async () => {
+    const badJson = createCliProvider({
+      id: 'agy',
+      kind: 'agy-cli',
+      run: fakeRunner({ stdout: 'not json', stderr: 'bad output' }).run,
+    });
+    await expect(badJson.complete('gemini-4-neon-medium', request())).rejects.toThrow(/invalid JSON: bad output/);
+
+    const missingStatus = createCliProvider({
+      id: 'agy',
+      kind: 'agy-cli',
+      run: fakeRunner({ stdout: JSON.stringify({ response: 'ok' }), stderr: 'no status' }).run,
+    });
+    await expect(missingStatus.complete('gemini-4-neon-medium', request())).rejects.toThrow(
+      /unexpected response: no status/,
+    );
+
+    const emptyAnswer = createCliProvider({
+      id: 'agy',
+      kind: 'agy-cli',
+      run: fakeRunner({ stdout: agyResult('   '), stderr: 'blank' }).run,
+    });
+    await expect(emptyAnswer.complete('gemini-4-neon-medium', request())).rejects.toThrow(/empty answer: blank/);
+  });
+});
+
 describe('CLI provider config', () => {
-  it('accepts both CLI kinds and an optional command', () => {
+  it('accepts all CLI kinds and an optional command', () => {
     const config = parseConfig({
       version: 1,
       assistant: { name: '비서', language: 'ko', timezone: 'Asia/Seoul' },
@@ -243,16 +391,20 @@ describe('CLI provider config', () => {
         providers: [
           { id: 'claude-cli', kind: 'claude-cli' },
           { id: 'codex-cli', kind: 'codex-cli', command: '/opt/homebrew/bin/codex' },
+          { id: 'agy-cli', kind: 'agy-cli', command: '/Users/example/.local/bin/agy' },
         ],
         routes: [
           { providerId: 'claude-cli', model: 'sonnet', tiers: ['standard'], maxSensitivity: 'sensitive' },
           { providerId: 'codex-cli', model: 'gpt-5-codex', tiers: ['fast'], maxSensitivity: 'sensitive' },
+          { providerId: 'agy-cli', model: 'gemini-4-neon-high', tiers: ['deep'], maxSensitivity: 'sensitive' },
         ],
       },
     });
 
-    expect(config.llm.providers.map((provider) => provider.kind)).toEqual(['claude-cli', 'codex-cli']);
+    expect(config.llm.providers.map((provider) => provider.kind)).toEqual(['claude-cli', 'codex-cli', 'agy-cli']);
     expect(config.llm.providers[1]?.command).toBe('/opt/homebrew/bin/codex');
+    expect(config.llm.providers[2]?.command).toBe('/Users/example/.local/bin/agy');
     expect(config.llm.providers[0]?.priceIn).toBe(0);
+    expect(config.llm.providers[2]?.priceIn).toBe(0);
   });
 });

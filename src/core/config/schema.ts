@@ -12,11 +12,11 @@ const llmRoute = z.object({
 const llmProvider = z.object({
   id: z.string().min(1),
   /** Anthropic, any OpenAI-compatible API, or a logged-in subscription CLI. */
-  kind: z.enum(['anthropic', 'openai-compatible', 'claude-cli', 'codex-cli']),
+  kind: z.enum(['anthropic', 'openai-compatible', 'claude-cli', 'codex-cli', 'agy-cli']),
   baseUrl: z.url().optional(),
   /** Keychain secret name holding the API key; omitted for local servers and subscription CLIs. */
   apiKeySecret: z.string().optional(),
-  /** Executable for CLI kinds; defaults to "claude" or "codex". */
+  /** Executable for CLI kinds; defaults to "claude", "codex", or "agy". */
   command: z.string().min(1).optional(),
   /** USD per million tokens, for the budget. Local models and subscription CLIs are 0. */
   priceIn: z.number().nonnegative().default(0),

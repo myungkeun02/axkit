@@ -5,6 +5,8 @@ import { RoutingLlmGateway } from '../../src/core/llm/gateway.js';
 import type { LlmProvider, LlmRequest, LlmResponse, LlmRoute } from '../../src/core/llm/types.js';
 import { createOpenAiCompatibleProvider } from '../../src/core/llm/providers/openai-compatible.js';
 import { createAnthropicProvider } from '../../src/core/llm/providers/anthropic.js';
+import type { CliRunResult, CliRunner } from '../../src/core/llm/providers/cli.js';
+import { createCliProvider } from '../../src/core/llm/providers/cli.js';
 import { silentLogger } from '../../src/core/log/console-logger.js';
 import { FakeClock } from './helpers.js';
 
@@ -486,5 +488,114 @@ describe('createAnthropicProvider', () => {
     const fetchImpl = (async () => new Response('secret detail', { status: 401 })) as unknown as typeof fetch;
     const providerImpl = createAnthropicProvider({ id: 'a', apiKey: 'k', fetch: fetchImpl });
     await expect(providerImpl.complete('m', request())).rejects.toThrow(/status 401/);
+  });
+});
+
+describe('createCliProvider (agy-cli)', () => {
+  function runWith(result: Partial<CliRunResult>): { run: CliRunner; calls: { cmd: string; args: string[]; stdin: string }[] } {
+    const calls: { cmd: string; args: string[]; stdin: string }[] = [];
+    const run: CliRunner = async (cmd, args, stdin) => {
+      calls.push({ cmd, args, stdin });
+      return { code: result.code ?? 0, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+    };
+    return { run, calls };
+  }
+
+  it('executes agy in print plan JSON mode and parses usage and response', async () => {
+    const mock = runWith({
+      stdout: JSON.stringify({
+        conversation_id: 'conv-1',
+        status: 'SUCCESS',
+        response: 'hello from agy',
+        duration_seconds: 3.5,
+        num_turns: 1,
+        usage: { input_tokens: 9393, output_tokens: 26, thinking_tokens: 20, cache_read_tokens: 0, total_tokens: 9419 },
+      }),
+    });
+    const agy = createCliProvider({ id: 'agy-cli', kind: 'agy-cli', run: mock.run });
+
+    const { gateway: router } = gateway(
+      [agy],
+      [{ providerId: 'agy-cli', model: 'gemini-4-neon-medium', tiers: ['standard'], maxSensitivity: 'sensitive' }],
+    );
+
+    const res = await router.complete(
+      request({
+        sensitivity: 'sensitive',
+        messages: [
+          { role: 'system', content: 'Be concise.' },
+          { role: 'user', content: 'ping' },
+        ],
+      }),
+    );
+
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0]?.cmd).toBe('agy');
+    expect(mock.calls[0]?.stdin).toBe('');
+    expect(mock.calls[0]?.args).toEqual([
+      '--print',
+      'Be concise.\n\nUser: ping',
+      '--output-format',
+      'json',
+      '--mode',
+      'plan',
+      '--model',
+      'gemini-4-neon-medium',
+    ]);
+    expect(res).toEqual({
+      text: 'hello from agy',
+      providerId: 'agy-cli',
+      model: 'gemini-4-neon-medium',
+      usage: { inputTokens: 9393, outputTokens: 26, costUsd: 0 },
+    });
+  });
+
+  it('fails clearly on non-SUCCESS status or non-zero exit', async () => {
+    const statusFail = createCliProvider({
+      id: 'agy-cli',
+      kind: 'agy-cli',
+      run: runWith({ stdout: JSON.stringify({ status: 'ERROR', error: 'quota exceeded' }) }).run,
+    });
+    await expect(statusFail.complete('gemini-4-neon-high', request())).rejects.toThrow(
+      /Antigravity CLI failed with status ERROR: quota exceeded/,
+    );
+
+    const exitFail = createCliProvider({
+      id: 'agy-cli',
+      kind: 'agy-cli',
+      run: runWith({ code: 1, stderr: 'process crashed' }).run,
+    });
+    await expect(exitFail.complete('gemini-4-neon-high', request())).rejects.toThrow(
+      /Antigravity CLI failed with exit code 1: process crashed/,
+    );
+  });
+
+  it('does not trip the circuit breaker on invalid JSON or empty response from agy-cli', async () => {
+    const clock = new FakeClock(new Date('2026-03-08T12:00:00Z'));
+    const circuit = new ProviderCircuit({ clock });
+    let call = 0;
+    const badAgy = createCliProvider({
+      id: 'agy-cli',
+      kind: 'agy-cli',
+      run: async () =>
+        call++ % 2 === 0
+          ? { code: 0, stdout: 'not-json', stderr: '' }
+          : { code: 0, stdout: JSON.stringify({ status: 'SUCCESS', response: '   ' }), stderr: '' },
+    });
+    const backup = provider('backup');
+    const { gateway: router } = gateway(
+      [badAgy, backup],
+      [
+        { providerId: 'agy-cli', model: 'gemini-4-neon-medium', tiers: ['standard'], maxSensitivity: 'sensitive' },
+        { providerId: 'backup', model: 'fallback', tiers: ['standard'], maxSensitivity: 'sensitive' },
+      ],
+      { clock, circuit },
+    );
+
+    for (let i = 0; i < 4; i += 1) {
+      const result = await router.complete(request());
+      expect(result.providerId).toBe('backup');
+    }
+    expect(circuit.stateOf('agy-cli')).toBe('closed');
   });
 });

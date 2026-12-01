@@ -10,7 +10,7 @@ import { connectCli } from './setup-llm-cli.js';
 
 export interface LlmProviderPreset {
   id: string;
-  kind: 'anthropic' | 'openai-compatible' | 'claude-cli' | 'codex-cli';
+  kind: 'anthropic' | 'openai-compatible' | 'claude-cli' | 'codex-cli' | 'agy-cli';
   baseUrl?: string;
   apiKeySecret?: string;
   /** Executable for CLI kinds. */
@@ -156,6 +156,17 @@ export const LLM_PRESETS: readonly LlmPreset[] = [
       },
     ],
   },
+  {
+    id: 'agy-cli',
+    label: 'Antigravity 구독 (agy CLI)',
+    providers: [{ id: 'agy-cli', kind: 'agy-cli', command: 'agy', priceIn: 0, priceOut: 0 }],
+    routes: [
+      { providerId: 'agy-cli', model: 'gemini-4-neon-high', tiers: ['deep'], maxSensitivity: 'sensitive' },
+      { providerId: 'agy-cli', model: 'gemini-4-neon-medium', tiers: ['standard'], maxSensitivity: 'sensitive' },
+      { providerId: 'agy-cli', model: 'gemini-4-carbon-medium', tiers: ['fast'], maxSensitivity: 'sensitive' },
+      { providerId: 'agy-cli', model: 'gemini-4-neon-low', tiers: ['cheap'], maxSensitivity: 'sensitive' },
+    ],
+  },
 ];
 
 export interface LlmSetupResult {
@@ -200,6 +211,7 @@ const PRESET_HINTS: Readonly<Record<string, string>> = {
   ollama: '이 맥에서 돌아가요. Ollama를 먼저 설치해야 하고 맥이 빨라야 해요.',
   'claude-cli': '이미 쓰는 Claude 구독으로 돌아가요. API 키는 필요 없어요.',
   'codex-cli': '이미 쓰는 ChatGPT/Codex 구독으로 돌아가요. API 키는 필요 없어요.',
+  'agy-cli': '이미 쓰는 Antigravity 구독으로 돌아가요. API 키는 필요 없어요.',
 };
 
 const defaultCheckCommand: CheckCommand = async (command) => {
@@ -212,7 +224,9 @@ const defaultCheckCommand: CheckCommand = async (command) => {
 };
 
 function isCliPreset(preset: LlmPreset): boolean {
-  return preset.providers.some((provider) => provider.kind === 'claude-cli' || provider.kind === 'codex-cli');
+  return preset.providers.some(
+    (provider) => provider.kind === 'claude-cli' || provider.kind === 'codex-cli' || provider.kind === 'agy-cli',
+  );
 }
 
 function defaultPresetIndex(existing: Config | undefined): number {

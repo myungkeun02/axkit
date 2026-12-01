@@ -4,6 +4,7 @@ import type { LlmProvider } from '../core/llm/types.js';
 import type { SecretStore } from '../core/secrets/types.js';
 import { createAnthropicProvider } from '../core/llm/providers/anthropic.js';
 import { createOpenAiCompatibleProvider } from '../core/llm/providers/openai-compatible.js';
+import type { CliKind } from '../core/llm/providers/cli.js';
 import { createCliProvider } from '../core/llm/providers/cli.js';
 import { nodeCliRunner } from '../core/llm/providers/node-runner.js';
 
@@ -11,8 +12,12 @@ type ProviderConfig = Config['llm']['providers'][number];
 
 type KeyResult = { ok: true; key: string | undefined } | { ok: false };
 
+function isCliKind(kind: ProviderConfig['kind']): kind is CliKind {
+  return kind === 'claude-cli' || kind === 'codex-cli' || kind === 'agy-cli';
+}
+
 async function resolveKey(provider: ProviderConfig, secrets: SecretStore, log: Logger): Promise<KeyResult> {
-  if (provider.kind === 'claude-cli' || provider.kind === 'codex-cli') return { ok: true, key: undefined };
+  if (isCliKind(provider.kind)) return { ok: true, key: undefined };
   if (provider.apiKeySecret === undefined) {
     if (provider.kind === 'anthropic') {
       log.warn('skipping llm provider: anthropic needs an api key secret', { provider: provider.id });
@@ -45,7 +50,7 @@ async function resolveKey(provider: ProviderConfig, secrets: SecretStore, log: L
 
 export function makeProvider(provider: ProviderConfig, key: string | undefined): LlmProvider {
   const prices = { priceInPerMTok: provider.priceIn, priceOutPerMTok: provider.priceOut };
-  if (provider.kind === 'claude-cli' || provider.kind === 'codex-cli') {
+  if (isCliKind(provider.kind)) {
     return createCliProvider({
       id: provider.id,
       kind: provider.kind,

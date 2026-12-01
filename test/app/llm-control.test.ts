@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AppLlmControl } from '../../src/app/llm-control.js';
+import { createProviders } from '../../src/app/llm-providers.js';
 import { parseConfig } from '../../src/core/config/load.js';
 import { RoutingLlmGateway } from '../../src/core/llm/gateway.js';
 import type { LlmProvider, UsageLedger } from '../../src/core/llm/types.js';
@@ -90,5 +91,35 @@ describe('AI connections and tiers from the app (R7, R12)', () => {
     expect(seen).toContain('mac/cli/fast');
     await control.setPurpose('bot.dev', null);
     expect((await control.purposeTiers()).size).toBe(0);
+  });
+
+  it('builds agy-cli in createProviders without a secret and reports it as a subscription', async () => {
+    const config = parseConfig({
+      version: 1,
+      assistant: { name: '비서', language: 'ko', timezone: 'Asia/Seoul' },
+      channel: 'app',
+      llm: {
+        providers: [{ id: 'agy-cli', kind: 'agy-cli', command: 'agy' }],
+        routes: [{ providerId: 'agy-cli', model: 'gemini-4-neon-medium', tiers: ['standard'], maxSensitivity: 'sensitive' }],
+      },
+    });
+    const providers = await createProviders(config, new MemorySecretStore({}), silentLogger);
+    expect(providers.map((provider) => provider.id)).toEqual(['agy-cli']);
+
+    const gateway = new RoutingLlmGateway({ providers, routes: config.llm.routes, budget: config.llm.budget, ledger, timeZone: 'Asia/Seoul', log: silentLogger });
+    const control = new AppLlmControl({
+      config,
+      secrets: new MemorySecretStore({}),
+      gateway,
+      kv: new MapKeyValueStore(),
+      audit: new MemoryAuditLog(),
+      now: () => new Date('2026-11-19T00:00:00Z'),
+    });
+    const list = await control.providers();
+    expect(list.find((provider) => provider.id === 'agy-cli')).toMatchObject({
+      kind: 'subscription',
+      connected: true,
+      editable: false,
+    });
   });
 });

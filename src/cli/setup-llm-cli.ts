@@ -14,8 +14,13 @@ export interface CliConnectDeps {
 }
 
 const PACKAGE: Readonly<Record<string, string>> = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' };
-const LOGIN: Readonly<Record<string, readonly string[]>> = { claude: ['auth', 'login'], codex: ['login'] };
-const NAME: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex' };
+const LOGIN: Readonly<Record<string, readonly string[]>> = { claude: ['auth', 'login'], codex: ['login'], agy: [] };
+const NAME: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
+
+function loginCommand(command: string): string {
+  const args = LOGIN[command] ?? ['login'];
+  return args.length === 0 ? command : `${command} ${args.join(' ')}`;
+}
 
 export type CliConnectResult = 'ready' | 'later' | 'other';
 
@@ -61,26 +66,33 @@ export async function connectCli(prompter: Prompter, deps: CliConnectDeps, comma
     `${name} 로그인이 필요해요.`,
     [
       { value: 'login', label: '지금 로그인 (추천)', hint: '브라우저가 열리면 로그인하고 돌아오세요.' },
-      { value: 'later', label: '나중에', hint: `터미널에서 \`${command} ${(LOGIN[command] ?? ['login']).join(' ')}\`` },
+      { value: 'later', label: '나중에', hint: `터미널에서 \`${loginCommand(command)}\`` },
     ],
     0,
   );
   if (choice !== 'login') return 'later';
   await deps.attached(bin, LOGIN[command] ?? ['login']);
   if ((await deps.signedIn(command, bin)) === false) {
-    prompter.say(`아직 로그인되지 않았어요. 나중에 \`${command} ${(LOGIN[command] ?? ['login']).join(' ')}\` 로 해 주세요.`);
+    prompter.say(`아직 로그인되지 않았어요. 나중에 \`${loginCommand(command)}\` 로 해 주세요.`);
     return 'later';
   }
   prompter.say(`✓ ${name} 연결됐어요.`);
   return 'ready';
 }
 
-/** The real Mac: PATH plus the usual install folders, `claude auth status` / `codex login status`. */
+/** The real Mac: PATH plus the usual install folders, `claude auth status` / `codex login status` / `agy models`. */
 export function nodeCliConnect(): CliConnectDeps {
   return {
     find: (command) => resolveCommand(command),
     signedIn: async (command, bin) => {
-      const args = command === 'claude' ? ['auth', 'status', '--json'] : command === 'codex' ? ['login', 'status'] : undefined;
+      const args =
+        command === 'claude'
+          ? ['auth', 'status', '--json']
+          : command === 'codex'
+            ? ['login', 'status']
+            : command === 'agy'
+              ? ['models']
+              : undefined;
       if (args === undefined) return undefined;
       try {
         const result = await nodeCliRunner(bin, args, '', { timeoutMs: 15_000 });
@@ -88,6 +100,11 @@ export function nodeCliConnect(): CliConnectDeps {
           const start = result.stdout.indexOf('{');
           const body = start >= 0 ? (JSON.parse(result.stdout.slice(start)) as { loggedIn?: unknown }) : undefined;
           return typeof body?.loggedIn === 'boolean' ? body.loggedIn : undefined;
+        }
+        if (command === 'agy') {
+          const combined = `${result.stdout}${result.stderr}`;
+          if (/sign ?in|log ?in|auth/i.test(combined)) return false;
+          return result.code === 0 ? true : undefined;
         }
         return result.code === 0 && /logged in/i.test(`${result.stdout}${result.stderr}`);
       } catch {
