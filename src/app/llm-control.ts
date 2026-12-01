@@ -222,6 +222,11 @@ export class AppLlmControl implements LlmControl {
     return this.all().find((item) => item.id === id);
   }
 
+  /** Whether `baseRoutes()` reads the harness-discovered `saved.lineup` for this provider (unconfigured catalog AIs only). */
+  usesDiscoveredLineup(id: string): boolean {
+    return this.configured(id) === undefined && CATALOG.some((entry) => entry.id === id);
+  }
+
   private configured(id: string): ProviderConfig | undefined {
     return this.opts.config.llm.providers.find((provider) => provider.id === id);
   }

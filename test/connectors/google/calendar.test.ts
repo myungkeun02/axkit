@@ -193,4 +193,39 @@ describe('GoogleCalendar over every shown calendar', () => {
     expect((await calendar.listEvents(RANGE)).map((item) => item.title)).toEqual(['점심', '운동']);
     expect(await calendar.calendars()).toMatchObject({ limited: true, calendars: [{ id: 'primary' }] });
   });
+
+  it('caches listEvents for 60s and invalidates on createEvent', async () => {
+    let now = 1_000_000;
+    const fake = fakeFetch((call) => {
+      if (call.url.pathname.endsWith('/calendarList')) return json(CALENDARS);
+      if (call.method === 'POST') return json(event('new', '추가 일정', '2026-11-17T15:00:00+09:00'));
+      const id = decodeURIComponent(call.url.pathname.split('/')[4] ?? '');
+      return json({ items: id === 'primary' ? [event('p1', '점심', '2026-11-17T12:00:00+09:00')] : [] });
+    });
+    const calendar = new GoogleCalendar({ request: requestWithToken(fake), timeZone: 'Asia/Seoul', now: () => now });
+
+    const eventsCalls = () => fake.calls.filter((call) => call.method === 'GET' && call.url.pathname.endsWith('/events')).length;
+
+    const [a, b] = await Promise.all([calendar.listEvents(RANGE), calendar.listEvents(RANGE)]);
+    expect(a.map((item) => item.title)).toEqual(['점심']);
+    expect(b.map((item) => item.title)).toEqual(['점심']);
+    const afterFirst = eventsCalls();
+    expect(afterFirst).toBeGreaterThan(0);
+
+    // Within 60s TTL: served from cache without additional API calls
+    now += 30_000;
+    await calendar.listEvents(RANGE);
+    expect(eventsCalls()).toBe(afterFirst);
+
+    // Mutation clears the cache immediately
+    await calendar.createEvent({ title: '추가 일정', start: '2026-11-17T15:00:00+09:00', end: '2026-11-17T16:00:00+09:00', allDay: false });
+    await calendar.listEvents(RANGE);
+    const afterMutation = eventsCalls();
+    expect(afterMutation).toBe(afterFirst * 2);
+
+    // After 60s TTL expires: fetches fresh events again
+    now += 61_000;
+    await calendar.listEvents(RANGE);
+    expect(eventsCalls()).toBe(afterFirst * 3);
+  });
 });

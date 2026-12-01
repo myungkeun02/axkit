@@ -1,3 +1,4 @@
+import { botOfAddress } from '../../core/contracts/bots.js';
 import type { MessageHandler } from '../../core/conversation/types.js';
 import type { Plugin } from '../../core/plugin/types.js';
 import { hasBatchim } from './korean.js';
@@ -27,6 +28,8 @@ export function greetingSkill(): Plugin {
         priority: PRIORITY,
         async handle(message, replier) {
           if (!message.fromOwner) return 'pass';
+          // Only answer greetings in the main assistant chat; bot/team/meeting rooms handle their own turns.
+          if (botOfAddress(message.conversation.address) !== undefined) return 'pass';
           if (!GREETING.test(message.text.trim())) return 'pass';
           await replier.reply(message.conversation, { text: reply });
           return 'handled';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { FileEntry, FileSource } from '../../core/contracts/files.js';
-import type { Clock } from '../../core/scheduler/types.js';
-import { driveView } from './drive-view.js';
+import type { FileEntry, FileSource } from '../../../src/core/contracts/files.js';
+import type { Clock } from '../../../src/core/scheduler/types.js';
+import { driveView } from '../../../src/skills/files/drive-view.js';
 
 const NOW = new Date('2026-11-24T12:00:00+09:00');
 const clock = { now: () => NOW, setTimeout, clearTimeout } as unknown as Clock;

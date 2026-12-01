@@ -17,6 +17,7 @@ import { mobileBridge } from '../../../src/mobile/plugin.js';
 import { greetingSkill } from '../../../src/skills/greeting/plugin.js';
 import { knowledgeSkill } from '../../../src/skills/knowledge/plugin.js';
 import { Contracts } from '../../../src/core/contracts/index.js';
+import { botOfAddress } from '../../../src/core/contracts/bots.js';
 import type { EventDraft } from '../../../src/core/contracts/index.js';
 import { flush } from '../../core/helpers.js';
 import { FakeDiscordPort } from '../discord/fake-port.js';
@@ -356,6 +357,30 @@ describe('app channel', () => {
         body: Buffer.from('hi'),
       });
       expect(elsewhere.status).toBe(400);
+
+      // malformed percent encoding in x-channel falls back safely to 400 (never 500)
+      const malformed = await fetch(`${h.base}/m/v1/app/share`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain', 'x-file-name': 'a.txt', 'x-channel': '%E0%A4%A' },
+        body: Buffer.from('hi'),
+      });
+      expect(malformed.status).toBe(400);
+
+      // percent-encoded x-channel is decoded before room validation
+      const bots = h.app.host.capability(Contracts.bots)!;
+      await bots.upsertGroup({ id: 'hanbit', label: '한빛' });
+      const encodedRoom = await fetch(`${h.base}/m/v1/app/share`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'text/plain',
+          'x-file-name': 'a.txt',
+          'x-channel': 'meet%2Dhanbit',
+        },
+        body: Buffer.from('hi'),
+      });
+      expect(encodedRoom.status).toBe(200);
+      expect((await events(h, token)).at(-1)).toMatchObject({ type: 'message', role: 'owner', channel: 'meet-hanbit' });
     } finally {
       await h.stop();
     }
@@ -494,7 +519,21 @@ describe('usage, approvals, health and knowledge views', () => {
   });
 
   it('bots view, bot rooms and hand-off lines', async () => {
-    const h = await start('app');
+    const botEcho: Plugin = {
+      manifest: { id: 'skill.test-bot-echo', kind: 'skill', title: 'bot-echo' },
+      setup(ctx) {
+        ctx.registerHandler({
+          id: 'test-bot-echo',
+          priority: 10,
+          async handle(message, replier) {
+            if (botOfAddress(message.conversation.address) === undefined) return 'pass';
+            await replier.reply(message.conversation, { text: `봇 응답: ${message.text}` });
+            return 'handled';
+          },
+        });
+      },
+    };
+    const h = await start('app', [botEcho]);
     try {
       const token = await pairApp(h);
       const bots = h.app.host.capability(Contracts.bots)!;
@@ -511,7 +550,7 @@ describe('usage, approvals, health and knowledge views', () => {
       await api(h, token, 'messages', { text: '안녕', channel: 'dev' });
       await until(async () => (await events(h, token)).some((event) => event.type === 'message' && event.role === 'assistant'));
       const reply = (await events(h, token)).find((event) => event.type === 'message' && event.role === 'assistant');
-      expect(reply).toMatchObject({ channel: 'dev', author: { id: 'dev', name: '개발 봇' } });
+      expect(reply).toMatchObject({ channel: 'dev', author: { id: 'dev', name: '개발 봇' }, text: '봇 응답: 안녕' });
 
       await h.app.bus.emit('bots.delegation', { bot: { id: 'dev', name: '개발 봇' }, task: '로그인 화면 고치기', state: 'started' });
       await h.app.bus.emit('bots.message', { bot: { id: 'dev', name: '개발 봇' }, text: '고쳤어요' });

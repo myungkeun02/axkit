@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MobileAdmin } from '../../src/mobile/admin.js';
-import { AuthGate } from '../../src/mobile/auth.js';
+import { AuthGate, LOCK_TTL_MS } from '../../src/mobile/auth.js';
 import type { MobileDevice } from '../../src/mobile/devices.js';
 import { silentLogger } from '../../src/core/log/console-logger.js';
 import { FakeClock, MapKeyValueStore } from '../core/helpers.js';
@@ -54,24 +54,59 @@ describe('token authentication', () => {
     expect((await gate.authenticate(bearer(token))).status).toBe('unauthorized');
   });
 
-  it('answers 423 for a locked device', async () => {
-    const { admin, gate, kv } = make();
+  it('answers 423 for a locked device and auto-expires the lock after 15 minutes', async () => {
+    const { admin, gate, kv, clock } = make();
     const { device, token } = await admin.pair({ name: 'phone', platform: 'ios' });
-    await patchDevice(kv, device.id, { lockedAt: NOW.toISOString() });
+    await patchDevice(kv, device.id, { lockedAt: NOW.toISOString(), failures: 10 });
 
     expect((await gate.authenticate(bearer(token))).status).toBe('locked');
+
+    await clock.advance(LOCK_TTL_MS - 1_000);
+    expect((await gate.authenticate(bearer(token))).status).toBe('locked');
+
+    await clock.advance(1_000);
+    expect((await gate.authenticate(bearer(token))).status).toBe('ok');
+
+    await gate.recordSuccess(device);
+    const unlocked = await admin.get(device.id);
+    expect(unlocked?.lockedAt).toBeUndefined();
+    expect(unlocked?.failures).toBe(0);
+  });
+
+  it('requires ten fresh failures to re-lock after a lock expires', async () => {
+    const { admin, gate, clock, locked } = make();
+    const { device, token } = await admin.pair({ name: 'phone', platform: 'ios' });
+    for (let i = 0; i < 10; i += 1) await gate.recordFailure(device);
+    expect(locked).toHaveLength(1);
+    expect((await gate.authenticate(bearer(token))).status).toBe('locked');
+
+    await clock.advance(LOCK_TTL_MS);
+    expect((await gate.authenticate(bearer(token))).status).toBe('ok');
+
+    for (let i = 0; i < 9; i += 1) await gate.recordFailure(device);
+    expect((await gate.authenticate(bearer(token))).status).toBe('ok');
+    expect(locked).toHaveLength(1);
+
+    await gate.recordFailure(device);
+    expect((await gate.authenticate(bearer(token))).status).toBe('locked');
+    expect(locked).toHaveLength(2);
   });
 });
 
 describe('rate limits', () => {
-  it('allows 60 requests per rolling minute and rejects the 61st', async () => {
+  it('allows 180 requests per rolling minute and rejects the 181st with retryAfterSeconds', async () => {
     const { admin, gate, clock } = make();
     const { token } = await admin.pair({ name: 'phone', platform: 'ios' });
 
-    for (let request = 1; request <= 60; request += 1) {
+    for (let request = 1; request <= 180; request += 1) {
       expect((await gate.authenticate(bearer(token))).status).toBe('ok');
     }
-    expect((await gate.authenticate(bearer(token))).status).toBe('rate_limited');
+    const limited = await gate.authenticate(bearer(token));
+    expect(limited.status).toBe('rate_limited');
+    if (limited.status === 'rate_limited') {
+      expect(limited.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(limited.retryAfterSeconds).toBeLessThanOrEqual(60);
+    }
 
     await clock.advance(61_000);
     expect((await gate.authenticate(bearer(token))).status).toBe('ok');
@@ -131,5 +166,47 @@ describe('failure lockout', () => {
     expect(locked).toHaveLength(0);
     expect((await admin.get(device.id))?.failures).toBe(9);
     expect((await gate.authenticate(bearer(token))).status).toBe('ok');
+  });
+
+  it('debounces recordSuccess writes to 60s and skips KV completely for the local desktop token', async () => {
+    const { admin, gate, kv, clock } = make();
+    const { device } = await admin.pair({ name: 'phone', platform: 'ios' });
+
+    let gets = 0;
+    let sets = 0;
+    const origGet = kv.get.bind(kv);
+    const origSet = kv.set.bind(kv);
+    kv.get = async <T>(key: string): Promise<T | undefined> => {
+      gets += 1;
+      return await origGet<T>(key);
+    };
+    kv.set = async (key: string, value: unknown): Promise<void> => {
+      sets += 1;
+      await origSet(key, value);
+    };
+
+    // First success writes lastSeenAt; subsequent 20 calls within 60s do not write KV
+    await gate.recordSuccess(device);
+    expect(sets).toBe(1);
+    for (let i = 0; i < 20; i += 1) {
+      await clock.advance(1_000);
+      await gate.recordSuccess(device);
+    }
+    expect(sets).toBe(1);
+
+    // After 60s from the last write, recordSuccess writes again
+    await clock.advance(45_000);
+    await gate.recordSuccess(device);
+    expect(sets).toBe(2);
+
+    // Local desktop token authenticates and records success without touching KV at all
+    gate.setLocalToken('local-desktop-token');
+    gets = 0;
+    sets = 0;
+    const auth = await gate.authenticate(bearer('local-desktop-token'));
+    expect(auth.status).toBe('ok');
+    if (auth.status === 'ok') await gate.recordSuccess(auth.device);
+    expect(gets).toBe(0);
+    expect(sets).toBe(0);
   });
 });

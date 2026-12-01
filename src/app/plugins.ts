@@ -117,15 +117,15 @@ export function builtinPlugins(config: Config, options: BuiltinPluginOptions = {
   if (optedIn(config, 'connector.google-drive')) plugins.push(googleDriveConnector());
   plugins.push(...workspacePlugins(config));
   if (on(config, 'skill.spending')) plugins.push(spendingSkill());
-  if (on(config, 'skill.expenses')) plugins.push(expensesSkill());
-  if (on(config, 'skill.watch')) plugins.push(watchSkill());
-  if (on(config, 'skill.standing')) plugins.push(standingSkill());
-  if (on(config, 'skill.receipts')) {
+  if (optedIn(config, 'skill.expenses')) plugins.push(expensesSkill());
+  if (optedIn(config, 'skill.watch')) plugins.push(watchSkill());
+  if (optedIn(config, 'skill.standing')) plugins.push(standingSkill());
+  if (optedIn(config, 'skill.receipts')) {
     plugins.push(
       receiptsSkill(options.home === undefined ? {} : { vaultDir: join(options.home, 'files', 'vault') }),
     );
   }
-  if (on(config, 'skill.trip')) plugins.push(tripSkill());
+  if (optedIn(config, 'skill.trip')) plugins.push(tripSkill());
   if (on(config, 'skill.files')) plugins.push(filesSkill());
   plugins.push(...knowledgePlugins(config, options));
   plugins.push(...optionalPlugins(config, options));

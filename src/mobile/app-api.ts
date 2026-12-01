@@ -52,6 +52,17 @@ function match(segments: readonly string[], parts: readonly string[]): Record<st
   return params;
 }
 
+/** Safely percent-decodes an upload header like `x-channel` (matching `safeFileName`), falling back on malformed `%`. */
+export function decodeUploadHeader(raw: string): string {
+  let decoded = raw.slice(0, 512);
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // keep the raw value
+  }
+  return decoded.slice(0, 64);
+}
+
 /** Strips anything that could make a phone-given name a path. */
 export function safeFileName(raw: string | undefined): string {
   let decoded = raw ?? '';
@@ -215,7 +226,7 @@ export class AppRouter implements DeviceApi {
     const headers: Record<string, string> = {};
     for (const name of UPLOAD_HEADERS) {
       const value = headerText(request.headers[name]);
-      if (value !== undefined) headers[name] = value.slice(0, 64);
+      if (value !== undefined) headers[name] = name === 'x-channel' ? decodeUploadHeader(value) : value.slice(0, 64);
     }
     const declared = Number(headerText(request.headers['content-length']) ?? '0');
     const tooLarge = { ok: false, error: 'too_large', message: '파일이 너무 커요.' };
@@ -244,7 +255,10 @@ export class AppRouter implements DeviceApi {
   private openStream(caller: DeviceCaller, open: StreamOpen, request: IncomingMessage, response: ServerResponse): void {
     const count = this.open.get(caller.deviceId) ?? 0;
     // A phone that reconnects in a loop must not pile up sockets on the Mac.
-    if (count >= MAX_STREAMS_PER_DEVICE) return sendJson(response, 429, { ok: false });
+    if (count >= MAX_STREAMS_PER_DEVICE) {
+      response.setHeader('Retry-After', '5');
+      return sendJson(response, 429, { ok: false });
+    }
     this.open.set(caller.deviceId, count + 1);
     setSecurityHeaders(response);
     response.statusCode = 200;

@@ -10,6 +10,8 @@ export interface EvalResult {
   total: number;
   ms: number;
   costUsd: number;
+  inputTokens?: number;
+  outputTokens?: number;
 }
 
 interface EvalCase {
@@ -47,11 +49,15 @@ export async function evaluateModel(provider: LlmProvider, model: string, now: (
   let passed = 0;
   let ms = 0;
   let costUsd = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
   for (const item of CASES) {
     const request: LlmRequest = { purpose: 'llm.eval', tier: 'fast', sensitivity: 'public', messages: [{ role: 'user', content: item.prompt }], maxOutputTokens: 120 };
     const started = now();
     try {
       const response = await provider.complete(model, request);
+      inputTokens += response.usage.inputTokens;
+      outputTokens += response.usage.outputTokens;
       costUsd += response.usage.costUsd;
       if (item.check(response.text)) passed += 1;
     } catch {
@@ -59,7 +65,7 @@ export async function evaluateModel(provider: LlmProvider, model: string, now: (
     }
     ms += now() - started;
   }
-  return { passed, total: CASES.length, ms: Math.round(ms / CASES.length), costUsd: Math.round(costUsd * 10_000) / 10_000 };
+  return { passed, total: CASES.length, ms: Math.round(ms / CASES.length), costUsd: Math.round(costUsd * 10_000) / 10_000, inputTokens, outputTokens };
 }
 
 /** Where a model goes after its test: two of three or better keeps its place; worse drops it one tier. */

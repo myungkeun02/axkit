@@ -118,6 +118,36 @@ export const FEATURES: readonly OptionalFeature[] = [
     defaultOn: false,
   },
   {
+    ids: ['skill.expenses'],
+    title: '경비 청구 (지출 → 청구 메일 초안)',
+    notice: ['정해 둔 규칙에 맞는 지출을 모아 매달 청구 메일 초안을 만들어요. 보내기는 매번 승인 카드로 확인해요.'],
+    defaultOn: false,
+  },
+  {
+    ids: ['skill.receipts'],
+    title: '영수증·증빙 보관함 (메일 첨부 정리)',
+    notice: ['영수증·세금계산서 메일과 첨부를 이 맥의 보관함에 모으고, 월말에 증빙이 빠진 지출을 알려 줘요.'],
+    defaultOn: false,
+  },
+  {
+    ids: ['skill.trip'],
+    title: '여행 일정·체크리스트 (예약 메일 정리)',
+    notice: ['항공·숙소 예약 메일을 여행 일정으로 정리하고 출발 전 체크리스트를 챙겨 줘요.'],
+    defaultOn: false,
+  },
+  {
+    ids: ['skill.watch'],
+    title: '가격·재입고·웹페이지 감시',
+    notice: ['관심 있는 상품 가격, 재입고, 웹페이지 변경을 주기적으로 확인해 바뀔 때 알려 줘요.'],
+    defaultOn: false,
+  },
+  {
+    ids: ['skill.standing'],
+    title: '계속 지켜보기 (메일·뉴스·공지 알림)',
+    notice: ['"OO 나오면 알려줘"처럼 조건을 정해 두면 새 메일·웹페이지·뉴스를 지켜보다 해당할 때 알려 줘요.'],
+    defaultOn: false,
+  },
+  {
     ids: ['skill.talent'],
     title: '인재 소개 팩 (이력서 → 후보자 명부)',
     pack: true,

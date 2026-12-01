@@ -17,6 +17,11 @@ describe('M3 wiring', () => {
         'connector.gmail': { enabled: true },
         'connector.google-drive': { enabled: true, folderIds: [] },
         'connector.local-files': { enabled: true, folders: [] },
+        'skill.expenses': { enabled: true },
+        'skill.watch': { enabled: true },
+        'skill.standing': { enabled: true },
+        'skill.receipts': { enabled: true },
+        'skill.trip': { enabled: true },
       },
     });
     const app = await buildApp({

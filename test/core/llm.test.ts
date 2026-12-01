@@ -388,6 +388,29 @@ describe('createOpenAiCompatibleProvider', () => {
     await expect(providerImpl.complete('m', request())).rejects.toThrow(/status 500/);
     await expect(providerImpl.complete('m', request())).rejects.not.toThrow(/upstream detail/);
   });
+
+  it('sends max_completion_tokens instead of max_tokens for gpt-5 and o1/o3/o4 models', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return jsonResponse({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    }) as unknown as typeof fetch;
+    const providerImpl = createOpenAiCompatibleProvider({ id: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k', fetch: fetchImpl });
+
+    for (const model of ['gpt-5', 'gpt-5-mini', 'o1', 'o3-mini', 'o4-mini']) {
+      await providerImpl.complete(model, request({ maxOutputTokens: 256 }));
+      const body = sent.at(-1);
+      expect(body?.['max_completion_tokens']).toBe(256);
+      expect(body?.['max_tokens']).toBeUndefined();
+    }
+
+    for (const model of ['gpt-4o', 'deepseek-chat']) {
+      await providerImpl.complete(model, request({ maxOutputTokens: 256 }));
+      const body = sent.at(-1);
+      expect(body?.['max_tokens']).toBe(256);
+      expect(body?.['max_completion_tokens']).toBeUndefined();
+    }
+  });
 });
 
 describe('createAnthropicProvider', () => {

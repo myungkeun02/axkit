@@ -203,6 +203,21 @@ describe('ingest', () => {
       await harness.close();
     }
   });
+
+  it('includes a Retry-After header on 429 rate-limited responses', async () => {
+    const harness = await startBridgeHarness();
+    try {
+      for (let attempt = 1; attempt <= 20; attempt += 1) {
+        expect((await bridgeFetch(harness, '/m/v1/app/status', { headers: { authorization: 'Bearer bad' } })).status).toBe(401);
+      }
+      const limited = await bridgeFetch(harness, '/m/v1/app/status', { headers: { authorization: 'Bearer bad' } });
+      expect(limited.status).toBe(429);
+      const retryAfter = Number(limited.headers.get('retry-after'));
+      expect(Number.isFinite(retryAfter) && retryAfter > 0).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
 });
 
 describe('pairing pages', () => {

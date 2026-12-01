@@ -106,6 +106,13 @@ export type AppEvent =
       state: Exclude<CardState, 'open'>;
       /** The chosen option's label, or the owner's typed reply. */
       answer?: string;
+    }
+  | {
+      type: 'read';
+      seq: number;
+      at: string;
+      channel?: string;
+      upTo: number;
     };
 
 /** What callers append; the log assigns seq and at. */
@@ -145,4 +152,11 @@ export const eventsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
   /** Only this room's messages ("" = the main chat); other events are always included. */
   channel: z.string().max(31).optional(),
+});
+
+/** §21.4 `POST read`: mark a room read up to `upTo` across all devices. */
+export const readRequestSchema = z.object({
+  /** Room id; absent, null or "" = the main chat. */
+  channel: z.preprocess((value) => (value === '' || value === null ? undefined : value), z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).optional()),
+  upTo: z.number().int().min(0),
 });

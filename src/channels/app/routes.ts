@@ -6,7 +6,9 @@ import type { AppConfirmer } from './confirm.js';
 import type { AppTexts } from './locale.js';
 import type { AppEventLog } from './log.js';
 import type { Presence } from './presence.js';
-import { PROTOCOL_VERSION, cardDecisionSchema, eventsQuerySchema, sendMessageSchema } from './protocol.js';
+import type { AppEvent } from './protocol.js';
+import { PROTOCOL_VERSION, cardDecisionSchema, eventsQuerySchema, readRequestSchema, sendMessageSchema } from './protocol.js';
+import { ReadWatermarks } from './read-state.js';
 import { saveShare } from './share.js';
 import { Contracts } from '../../core/contracts/index.js';
 import { botAddress, meetingChannel } from '../../core/contracts/bots.js';
@@ -27,6 +29,8 @@ export interface AppRouteDeps {
   inboxDir?: string;
   /** §4 `activity`: the "thinking / working" hint, live only. */
   activity?: AppActivity;
+  /** §21.4 `read-sync`: monotonic per-channel read watermarks. */
+  readState?: ReadWatermarks;
 }
 
 const bad = (error: string): DeviceApiResponse => ({ status: 400, body: { ok: false, error } });
@@ -69,6 +73,7 @@ async function choiceLabel(log: AppEventLog, choice: string): Promise<string> {
 /** Chat, cards, events and shares: the platform-neutral app protocol over the bridge's authenticated routes. */
 export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
   const { ctx, log, confirmer, presence, texts } = deps;
+  const readState = deps.readState ?? new ReadWatermarks(ctx.kv);
   const clientIds = new ClientIds(ctx.kv, () => ctx.clock.now());
 
   // One stable id per installation (kept in this plugin's store), so apps tell Macs apart however they reach them.
@@ -117,6 +122,7 @@ export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
     const intake = async (): Promise<number> => {
       const shown = choice !== undefined ? await choiceLabel(log, choice) : (text ?? '').trim();
       const event = await log.append({ type: 'message', role: 'owner', text: shown, ...(channel !== undefined ? { channel } : {}) });
+      await readState.advance(channel ?? '', event.seq);
       const routed = choice !== undefined ? `(choice: ${choice})` : shared === true ? texts.sharedText(shown, originOf(caller)) : shown;
       void ctx.bus.emit('message.received', ownerMessage(caller, `app:${event.seq}`, routed, now, channel));
       return event.seq;
@@ -125,6 +131,17 @@ export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
     if (clientId === undefined) return { status: 200, body: { ok: true, seq: await intake() } };
     const { seq, duplicate } = await clientIds.once(clientId, intake);
     return { status: 200, body: duplicate ? { ok: true, seq, duplicate: true } : { ok: true, seq } };
+  });
+
+  api.route('POST', 'read', async ({ caller, body }) => {
+    const parsed = readRequestSchema.safeParse(body);
+    if (!parsed.success) return bad('shape');
+    const { channel, upTo } = parsed.data;
+    if (channel !== undefined && !(await roomExists(ctx.tryUse(Contracts.bots), channel))) return bad('shape');
+    await presence.touch(caller);
+    const { changed } = await readState.advance(channel ?? '', upTo);
+    if (changed) await log.append({ type: 'read', ...(channel !== undefined ? { channel } : {}), upTo });
+    return { status: 200, body: { ok: true, changed } };
   });
 
   api.route('POST', 'cards/:id', async ({ caller, params, body }) => {
@@ -136,6 +153,7 @@ export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
     if (reply !== undefined) {
       // the typed reply is the owner's next instruction: shown in the chat and handed to the assistant
       const event = await log.append({ type: 'message', role: 'owner', text: reply.text });
+      await readState.advance('', event.seq);
       void ctx.bus.emit('message.received', ownerMessage(caller, `app:${event.seq}`, texts.cardReply(reply.summary, reply.text), ctx.clock.now()));
       return { status: 200, body: { ok: true, state: result.state, reply: reply.text } };
     }
@@ -160,6 +178,7 @@ export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
     });
     const text = texts.sharedFile(upload.name, saved.kind, originOf(upload.caller));
     const event = await log.append({ type: 'message', role: 'owner', text, ...(channel !== undefined ? { channel } : {}) });
+    await readState.advance(channel ?? '', event.seq);
     void ctx.bus.emit('message.received', ownerMessage(upload.caller, `app:${event.seq}`, text, now, channel));
     return { status: 200, body: { ok: true, seq: event.seq } };
   });
@@ -174,16 +193,25 @@ export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
       if (lastSent > last) lastSent = 0;
     }, () => undefined);
     let replaying = true;
+    let closed = false;
+    const buffered: AppEvent[] = [];
     const unsubscribe = log.subscribe((event) => {
-      if (replaying || event.seq <= lastSent) return;
+      if (closed) return;
+      if (replaying) {
+        buffered.push(event);
+        return;
+      }
+      if (event.seq <= lastSent) return;
       lastSent = event.seq;
       stream.send(event.type, event, String(event.seq));
     });
     // live only, never replayed: no id, so Last-Event-ID stays the log's seq
     const unsubscribeActivity = deps.activity?.subscribe((event) => {
-      if (!replaying) stream.send('activity', event);
+      if (!closed && !replaying) stream.send('activity', event);
     });
     stream.onClose(() => {
+      closed = true;
+      buffered.length = 0;
       unsubscribe();
       unsubscribeActivity?.();
       presence.streamClosed(caller).catch(() => undefined);
@@ -192,19 +220,43 @@ export function registerAppRoutes(api: DeviceApi, deps: AppRouteDeps): void {
       await resumed;
       // Replay what the client missed, then hand over to live events without a gap or a repeat.
       for (;;) {
+        if (closed) return;
+        const prev = lastSent;
         const missed = await log.after(lastSent, 200);
+        if (closed) return;
         for (const event of missed) {
+          if (closed) return;
+          if (event.seq <= lastSent) continue;
           lastSent = event.seq;
           stream.send(event.type, event, String(event.seq));
         }
-        if (missed.length < 200) break;
+        if (missed.length < 200 || lastSent === prev) break;
       }
-      replaying = false;
-      for (const event of await log.after(lastSent, 200)) {
+      const tail = await log.after(lastSent, 200);
+      if (closed) return;
+      for (const event of tail) {
+        if (closed) return;
+        if (event.seq <= lastSent) continue;
         lastSent = event.seq;
         stream.send(event.type, event, String(event.seq));
       }
-      for (const event of deps.activity?.snapshot() ?? []) stream.send('activity', event);
-    })();
+      buffered.sort((a, b) => a.seq - b.seq);
+      for (const event of buffered) {
+        if (closed) return;
+        if (event.seq <= lastSent) continue;
+        lastSent = event.seq;
+        stream.send(event.type, event, String(event.seq));
+      }
+      buffered.length = 0;
+      replaying = false;
+      if (closed) return;
+      for (const event of deps.activity?.snapshot() ?? []) {
+        if (closed) return;
+        stream.send('activity', event);
+      }
+    })().catch((error: unknown) => {
+      ctx.log.warn('app: stream replay failed', { error: error instanceof Error ? error.name : 'error' });
+      if (!closed) stream.close();
+    });
   });
 }

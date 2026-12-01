@@ -87,4 +87,16 @@ describe('greeting skill', () => {
     expect((await reply(handler, '오늘 날씨 어때?')).result).toBe('pass');
     expect((await reply(handler, '안녕', { fromOwner: false })).result).toBe('pass');
   });
+
+  it('passes in bot, team, and meeting rooms so specialist rooms handle their own greetings', async () => {
+    const handler = await captureHandler(greetingSkill(), '비서', 'ko');
+    for (const address of ['bot:dev', 'bot:team-ops', 'bot:meet-hanbit']) {
+      const outcome = await reply(handler, '안녕', { conversation: { channelId: 'channel.app', address } });
+      expect(outcome.result).toBe('pass');
+      expect(outcome.replies).toEqual([]);
+    }
+    const main = await reply(handler, '안녕', { conversation: { channelId: 'channel.app', address: 'owner' } });
+    expect(main.result).toBe('handled');
+    expect(main.replies).toHaveLength(1);
+  });
 });

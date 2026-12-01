@@ -78,4 +78,57 @@ describe('scheduler after a Mac sleep', () => {
     expect(runs).toHaveLength(1);
     await scheduler.stop();
   });
+
+  it('bounds concurrency when several missed daily jobs catch up on start', async () => {
+    const clock = new FakeClock(new Date('2026-11-22T22:05:00Z'));
+    const store = new KvJobRuns(new MapKeyValueStore());
+    const names = ['d1', 'd2', 'd3', 'd4'];
+    for (const name of names) await store.write(name, { startedAt: '2026-11-21T22:00:00Z', ok: true });
+
+    const scheduler = new TimerScheduler({ timeZone: 'Asia/Seoul', log: silentLogger, clock, runs: store });
+    let active = 0;
+    let peak = 0;
+    const finished: string[] = [];
+    const releases: (() => void)[] = [];
+
+    for (const name of names) {
+      scheduler.add({
+        name,
+        schedule: { kind: 'daily', at: '07:00' },
+        run: async () => {
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise<void>((resolve) => {
+            releases.push(resolve);
+          });
+          active -= 1;
+          finished.push(name);
+        },
+      });
+    }
+
+    scheduler.start();
+    await flush();
+    await flush();
+
+    expect(peak).toBe(2);
+    expect(active).toBe(2);
+    expect(releases).toHaveLength(2);
+
+    releases.splice(0).forEach((resolve) => resolve());
+    await flush();
+    await flush();
+
+    expect(peak).toBe(2);
+    expect(active).toBe(2);
+    expect(finished).toEqual(['d1', 'd2']);
+
+    releases.splice(0).forEach((resolve) => resolve());
+    await flush();
+    await flush();
+
+    expect(finished).toEqual(['d1', 'd2', 'd3', 'd4']);
+    expect(active).toBe(0);
+    await scheduler.stop();
+  });
 });

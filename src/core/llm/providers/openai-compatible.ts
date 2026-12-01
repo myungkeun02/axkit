@@ -48,7 +48,10 @@ export function createOpenAiCompatibleProvider(opts: OpenAiCompatibleOptions): L
         ? withSchema(request.messages, request.jsonSchema)
         : request.messages.map((message) => ({ ...message }));
       const body: Record<string, unknown> = { model, messages };
-      if (request.maxOutputTokens !== undefined) body.max_tokens = request.maxOutputTokens;
+      if (request.maxOutputTokens !== undefined) {
+        if (/^(?:gpt-5|o[134])/i.test(model)) body.max_completion_tokens = request.maxOutputTokens;
+        else body.max_tokens = request.maxOutputTokens;
+      }
       if (request.jsonSchema !== undefined) body.response_format = { type: 'json_object' };
 
       const headers: Record<string, string> = { 'content-type': 'application/json' };

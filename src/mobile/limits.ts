@@ -21,6 +21,15 @@ export class SlidingWindow {
     return (this.hits.get(key) ?? []).filter((hit) => time - hit < this.windowMs).length;
   }
 
+  /** Seconds until the oldest hit in the window expires (at least 1). */
+  retryAfterSeconds(key: string, now: Date): number {
+    const time = now.getTime();
+    const recent = (this.hits.get(key) ?? []).filter((hit) => time - hit < this.windowMs);
+    const oldest = recent[0];
+    if (oldest === undefined) return Math.max(1, Math.ceil(this.windowMs / 1000));
+    return Math.max(1, Math.ceil((oldest + this.windowMs - time) / 1000));
+  }
+
   clear(key?: string): void {
     if (key === undefined) this.hits.clear();
     else this.hits.delete(key);

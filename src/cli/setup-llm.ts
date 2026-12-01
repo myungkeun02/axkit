@@ -87,10 +87,10 @@ export const LLM_PRESETS: readonly LlmPreset[] = [
       {
         id: 'deepseek',
         kind: 'openai-compatible',
-        baseUrl: 'https://api.deepseek.com',
+        baseUrl: 'https://api.deepseek.com/v1',
         apiKeySecret: 'llm.deepseek.api-key',
-        priceIn: 0.28,
-        priceOut: 0.42,
+        priceIn: 0.27,
+        priceOut: 1.1,
       },
     ],
     routes: [

@@ -10,11 +10,13 @@ import { AppEventLog } from './log.js';
 import { Presence } from './presence.js';
 import type { ChoiceView } from './protocol.js';
 import { CHANNEL_ID, registerAppRoutes } from './routes.js';
+import { ReadWatermarks } from './read-state.js';
 import { AppActivity } from './activity.js';
 import { AppViews } from './views.js';
 import { autonomyView } from './views/autonomy.js';
 import { calendarView } from './views/calendar.js';
 import { botsView } from './views/bots.js';
+import { channelsView } from './views/channels.js';
 import { botOfAddress } from '../../core/contracts/bots.js';
 import { todayView } from './today-view.js';
 import type { UsageBudget } from './builtin-views.js';
@@ -71,6 +73,7 @@ export function appChannel(opts: AppChannelOptions): Plugin {
     setup(ctx) {
       const texts = appTexts(ctx.assistant.language);
       const log = new AppEventLog(ctx.kv, ctx.clock);
+      const readState = new ReadWatermarks(ctx.kv);
       const presence = new Presence(ctx.kv, ctx.clock);
       const api = ctx.use(Contracts.deviceApi);
       const views = new AppViews(ctx.log);
@@ -106,13 +109,44 @@ export function appChannel(opts: AppChannelOptions): Plugin {
         presence,
         texts,
         activity,
+        readState,
         ...(opts.inboxDir !== undefined ? { inboxDir: opts.inboxDir } : {}),
       });
-      views.mount(api);
       // D7: place coordinates for events, once Kakao Local is connected (ko-life)
       const geo = new GeoCache(ctx, () => ctx.tryUse(Contracts.places));
+      let deferredRegistered = false;
+      const registerDeferredViews = (): void => {
+        if (deferredRegistered) return;
+        deferredRegistered = true;
+        // Every plugin has finished setup() before start() or the first HTTP request,
+        // so connectors set up after channel.app are already available here.
+        views.register(calendarView(ctx, ctx.tryUse(Contracts.places) !== undefined ? geo : undefined));
+        if (ctx.tryUse(Contracts.routes) !== undefined && ctx.tryUse(Contracts.places) !== undefined) {
+          views.register(routesView(ctx, geo));
+          views.addFeature('routes');
+        }
+        // R9: server-drawn screens (after setup, so connectors set up later count)
+        views.register(featuresBlocksView(ctx, () => views.features()));
+        if (ctx.tryUse(Contracts.workLog) !== undefined) views.register(workBlocksView(ctx));
+        views.addFeature('blocks');
+        if (ctx.tryUse(Contracts.usage) !== undefined) views.register(usageView(ctx, opts.budget));
+        if (ctx.tryUse(Contracts.docs) !== undefined) views.register(improvementsView(ctx));
+        if (ctx.tryUse(Contracts.health) !== undefined) views.register(healthView(ctx));
+        if (ctx.tryUse(Contracts.spendRead) !== undefined) views.register(spendingView(ctx));
+        // §22: only when the browser adapter can draw a page the owner drives from here
+        const hub = ctx.tryUse(Contracts.browserLive);
+        if (hub !== undefined) {
+          views.register(browserLiveView({ ctx, api, log, hub }));
+          registerBrowserLiveRoutes({ ctx, api, log, hub });
+          views.addFeature('browser-live');
+        }
+      };
+      views.mount(api, registerDeferredViews);
       views.register(todayView(ctx, log, geo));
       views.register(approvalsView(log, ctx));
+      views.register(channelsView({ ctx, log, readState }));
+      views.addFeature('channels');
+      views.addFeature('read-sync');
       const autonomy = ctx.tryUse(Contracts.autonomy);
       if (autonomy !== undefined) {
         views.register(autonomyView(autonomy, ctx.assistant.language, ctx.tryUse(Contracts.autonomyPromotion)));
@@ -135,30 +169,7 @@ export function appChannel(opts: AppChannelOptions): Plugin {
         views.addFeature('ai-connect');
         views.addFeature('model-tiers');
       }
-      // Capabilities from plugins set up after this one exist only once the app has started.
-      ctx.bus.on('app.started', () => {
-        // after start, so a calendar connector set up later is seen (and its write enables "add")
-        views.register(calendarView(ctx, ctx.tryUse(Contracts.places) !== undefined ? geo : undefined));
-        if (ctx.tryUse(Contracts.routes) !== undefined && ctx.tryUse(Contracts.places) !== undefined) {
-          views.register(routesView(ctx, geo));
-          views.addFeature('routes');
-        }
-        // R9: server-drawn screens (after start, so connectors set up later count)
-        views.register(featuresBlocksView(ctx, () => views.features()));
-        if (ctx.tryUse(Contracts.workLog) !== undefined) views.register(workBlocksView(ctx));
-        views.addFeature('blocks');
-        if (ctx.tryUse(Contracts.usage) !== undefined) views.register(usageView(ctx, opts.budget));
-        if (ctx.tryUse(Contracts.docs) !== undefined) views.register(improvementsView(ctx));
-        if (ctx.tryUse(Contracts.health) !== undefined) views.register(healthView(ctx));
-        if (ctx.tryUse(Contracts.spendRead) !== undefined) views.register(spendingView(ctx));
-        // §22: only when the browser adapter can draw a page the owner drives from here
-        const hub = ctx.tryUse(Contracts.browserLive);
-        if (hub !== undefined) {
-          views.register(browserLiveView({ ctx, api, log, hub }));
-          registerBrowserLiveRoutes({ ctx, api, log, hub });
-          views.addFeature('browser-live');
-        }
-      });
+      ctx.bus.on('app.started', registerDeferredViews);
       ctx.provide(Contracts.appViews, views);
       if (delivery.share !== undefined) ctx.provide(Contracts.appShare, delivery.share);
 
@@ -244,6 +255,7 @@ export function appChannel(opts: AppChannelOptions): Plugin {
 
       return {
         async start() {
+          registerDeferredViews();
           await presence.reset();
           await confirmer.expireStale();
           await delivery.start();

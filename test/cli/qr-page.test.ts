@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { qrCaption, qrPageHtml } from './qr-page.js';
+import { qrCaption, qrPageHtml } from '../../src/cli/qr-page.js';
 
 describe('QR page', () => {
   it('says what the QR is for', () => {

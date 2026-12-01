@@ -85,4 +85,13 @@ describe('configureLlm with subscription CLIs', () => {
 
     expect(prompter.said.join('\n')).toContain('Usage limits');
   });
+
+  it('uses the /v1 DeepSeek baseUrl and pricing matching llm-catalog', () => {
+    const deepseek = LLM_PRESETS.find((preset) => preset.id === 'deepseek')?.providers[0];
+    expect(deepseek).toMatchObject({
+      baseUrl: 'https://api.deepseek.com/v1',
+      priceIn: 0.27,
+      priceOut: 1.1,
+    });
+  });
 });

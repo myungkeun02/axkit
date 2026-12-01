@@ -138,7 +138,7 @@ export interface PlanOptions {
 /** What a log event looks like on the lock screen; undefined = no push (the owner's own lines, closed cards). */
 export function pushPlan(event: AppEvent, options: PlanOptions): PushPlan | undefined {
   // a hand-off line is not worth waking the phone for; the bot's answer in its room is
-  if (event.type === 'card_closed' || event.type === 'delegation') return undefined;
+  if (event.type === 'card_closed' || event.type === 'delegation' || event.type === 'read') return undefined;
   if (event.type === 'message' && event.role === 'owner') return undefined;
   const { texts } = options;
   const pictures = (event.attachments?.length ?? 0) > 0 || event.imageUrl !== undefined;

@@ -18,6 +18,7 @@ describe('M4 wiring', () => {
         'connector.discord-app': { enabled: true },
         'connector.browser': { enabled: true },
         'connector.macos-ocr': { enabled: true },
+        'skill.receipts': { enabled: true },
         'skill.dev-assist': { enabled: true, repos: [] },
         'skill.tuning': { enabled: true },
       },

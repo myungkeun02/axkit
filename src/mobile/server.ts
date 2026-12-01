@@ -72,7 +72,10 @@ async function ingestRoute(deps: BridgeServerDeps, request: IncomingMessage, res
   const auth = await deps.auth.authenticate(request.headers.authorization);
   if (auth.status === 'unauthorized') return sendJson(response, 401, { ok: false });
   if (auth.status === 'locked') return sendJson(response, 423, { ok: false });
-  if (auth.status === 'rate_limited') return sendJson(response, 429, { ok: false });
+  if (auth.status === 'rate_limited') {
+    response.setHeader('Retry-After', String(auth.retryAfterSeconds));
+    return sendJson(response, 429, { ok: false });
+  }
   const body = await readBody(request, MAX_INGEST_BYTES);
   if (body === undefined) return sendJson(response, 413, { ok: false });
 

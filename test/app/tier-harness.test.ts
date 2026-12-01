@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AppLlmControl } from '../../src/app/llm-control.js';
-import { placeModel, newestPerFamily } from '../../src/app/model-rules.js';
+import { newer, newestPerFamily, placeModel, versionOf } from '../../src/app/model-rules.js';
 import { TierHarness, isoWeek } from '../../src/app/tier-harness.js';
 import { checkComposition, decideComposition, defaultComposition } from '../../src/core/bots/composition.js';
 import { parseConfig } from '../../src/core/config/load.js';
@@ -45,11 +45,95 @@ describe('tier C and the tier harness', () => {
     expect(seen).toEqual(['cli/cheap']);
   });
 
-  it('places models by family, newest first', () => {
+  it('places models by family, newest first, stripping date suffixes from versions', () => {
     expect(placeModel('claude-opus-5-5').tiers).toEqual(['deep']);
     expect(placeModel('claude-haiku-5-5').tiers).toEqual(['fast', 'cheap']);
     expect(placeModel('gpt-5-nano').tiers).toEqual(['cheap']);
     expect(newestPerFamily(['claude-opus-4-8', 'claude-opus-5-5', 'claude-sonnet-5'])).toEqual(['claude-opus-5-5', 'claude-sonnet-5']);
+    expect(versionOf('gpt-5-2025-08-07')).toEqual([5]);
+    expect(versionOf('gpt-5.2')).toEqual([5, 2]);
+    expect(versionOf('claude-opus-4-5-20251101')).toEqual([4, 5]);
+    expect(newer('gpt-5.2', 'gpt-5-2025-08-07')).toBeGreaterThan(0);
+    expect(newestPerFamily(['gpt-5-2025-08-07', 'gpt-5.2'])).toEqual(['gpt-5.2']);
+    expect(newestPerFamily(['claude-opus-4-5-20251101', 'claude-opus-4-6'])).toEqual(['claude-opus-4-6']);
+  });
+
+  it('skips discovery and paid evals for providers already configured in config.json', async () => {
+    let fetchCount = 0;
+    let evalCount = 0;
+    const config = parseConfig({
+      version: 1,
+      assistant: { name: '비서', timezone: 'Asia/Seoul' },
+      channel: 'app',
+      llm: {
+        providers: [{ id: 'openai', kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', apiKeySecret: 'llm.openai.api-key' }],
+        routes: [{ providerId: 'openai', model: 'gpt-5-mini', tiers: ['fast', 'standard', 'deep'], maxSensitivity: 'sensitive' }],
+      },
+    });
+    const ledger: UsageLedger = { record: async () => undefined, spentUsd: async () => 0 };
+    const gateway = new RoutingLlmGateway({ providers: [], routes: config.llm.routes, budget: config.llm.budget, ledger, timeZone: 'Asia/Seoul', log: silentLogger });
+    const secrets = new MemorySecretStore({ 'llm.openai.api-key': 'sk-openai-1234567890' });
+    const fakeFetch = (async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify({ data: [{ id: 'gpt-5.2' }] }));
+    }) as unknown as typeof fetch;
+    const control = new AppLlmControl({ config, secrets, gateway, kv: new MapKeyValueStore(), audit: new MemoryAuditLog(), ledger, now: () => NOW, fetch: fakeFetch });
+    const harness = new TierHarness({
+      control,
+      secrets,
+      usage: () => undefined,
+      questions: () => undefined,
+      now: () => NOW,
+      log: silentLogger,
+      fetch: fakeFetch,
+      evaluate: async () => {
+        evalCount += 1;
+        return { passed: 3, total: 3, ms: 500, costUsd: 0.01 };
+      },
+    });
+    await harness.discoverAll();
+    expect(fetchCount).toBe(0);
+    expect(evalCount).toBe(0);
+  });
+
+  it('records actual inputTokens and outputTokens in defaultEval ledger entries', async () => {
+    const recorded: { inputTokens: number; outputTokens: number; costUsd: number }[] = [];
+    const config = parseConfig({
+      version: 1,
+      assistant: { name: '비서', timezone: 'Asia/Seoul' },
+      channel: 'app',
+      llm: { providers: [{ id: 'mac', kind: 'claude-cli' }], routes: [{ providerId: 'mac', model: 'cli', tiers: ['deep', 'standard', 'fast'], maxSensitivity: 'sensitive' }] },
+    });
+    const ledger: UsageLedger = {
+      record: async (entry) => {
+        recorded.push(entry.usage);
+      },
+      spentUsd: async () => 0,
+    };
+    const gateway = new RoutingLlmGateway({ providers: [], routes: config.llm.routes, budget: config.llm.budget, ledger, timeZone: 'Asia/Seoul', log: silentLogger });
+    const secrets = new MemorySecretStore({ 'llm.deepseek.api-key': 'sk-deepseek-1234567890' });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL) => {
+      if (String(url).endsWith('/models')) return new Response(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }));
+      return new Response(JSON.stringify({ choices: [{ message: { content: '바나나' } }], usage: { prompt_tokens: 40, completion_tokens: 12 } }));
+    }) as unknown as typeof fetch;
+    try {
+      const control = new AppLlmControl({ config, secrets, gateway, kv: new MapKeyValueStore(), audit: new MemoryAuditLog(), ledger, now: () => NOW });
+      const harness = new TierHarness({
+        control,
+        secrets,
+        usage: () => undefined,
+        questions: () => undefined,
+        now: () => NOW,
+        log: silentLogger,
+        ledger,
+      });
+      await harness.discover('deepseek');
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({ inputTokens: 120, outputTokens: 36 });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('adds every usable model on connect, holds a later new S model for the owner, and logs changes', async () => {

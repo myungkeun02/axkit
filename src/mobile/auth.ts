@@ -10,7 +10,7 @@ export type AuthResult =
   | { status: 'ok'; device: MobileDevice }
   | { status: 'unauthorized' }
   | { status: 'locked'; device: MobileDevice }
-  | { status: 'rate_limited' };
+  | { status: 'rate_limited'; retryAfterSeconds: number };
 
 export interface AuthGateOptions {
   kv: KeyValueStore;
@@ -20,14 +20,22 @@ export interface AuthGateOptions {
   onLocked?: (device: MobileDevice) => Promise<void>;
 }
 
-const TOKEN_LIMIT = 60;
+export const LOCK_TTL_MS = 15 * 60_000;
+const TOKEN_LIMIT = 180;
 /** D3: the desktop app on this Mac (loopback only) reads a dashboard of ~10 views and polls; it gets more room. */
 const LOCAL_LIMIT = 240;
 const TOKEN_WINDOW_MS = 60_000;
 const UNKNOWN_LIMIT = 20;
 const UNKNOWN_WINDOW_MS = 10 * 60_000;
 const LOCK_THRESHOLD = 10;
+const LAST_SEEN_DEBOUNCE_MS = 60_000;
 const MAX_TOKEN_LENGTH = 512;
+
+function isLockActive(device: MobileDevice, now: Date): boolean {
+  if (device.lockedAt === undefined) return false;
+  const lockedMs = Date.parse(device.lockedAt);
+  return Number.isFinite(lockedMs) && now.getTime() - lockedMs < LOCK_TTL_MS;
+}
 
 function bearerToken(header: string | undefined): string | undefined {
   if (header === undefined) return undefined;
@@ -69,7 +77,10 @@ export class AuthGate {
     if (token === undefined) return this.unknownToken(now);
     const hash = hashSecret(token);
     if (this.localHash !== undefined && hash === this.localHash) {
-      if (this.localRequests.over(`device:${LOCAL_DEVICE_ID}`, now)) return { status: 'rate_limited' };
+      const localKey = `device:${LOCAL_DEVICE_ID}`;
+      if (this.localRequests.over(localKey, now)) {
+        return { status: 'rate_limited', retryAfterSeconds: this.localRequests.retryAfterSeconds(localKey, now) };
+      }
       const device: MobileDevice = {
         id: LOCAL_DEVICE_ID, name: LOCAL_DEVICE_NAME, platform: 'desktop', client: 'app', local: true,
         tokenHash: this.localHash, createdAt: this.localSince, rotatedAt: this.localSince, failures: 0,
@@ -78,35 +89,48 @@ export class AuthGate {
     }
     const device = (await readDevices(this.kv)).find((candidate) => tokenMatches(candidate, hash, now));
     if (device === undefined) return this.unknownToken(now);
-    if (device.lockedAt !== undefined) return { status: 'locked', device };
-    if (this.requests.over(`device:${device.id}`, now)) {
+    if (isLockActive(device, now)) return { status: 'locked', device };
+    const deviceKey = `device:${device.id}`;
+    if (this.requests.over(deviceKey, now)) {
       this.log.warn('mobile: device rate limit reached', { deviceId: device.id });
-      return { status: 'rate_limited' };
+      return { status: 'rate_limited', retryAfterSeconds: this.requests.retryAfterSeconds(deviceKey, now) };
     }
     return { status: 'ok', device };
   }
 
   async recordSuccess(device: MobileDevice): Promise<void> {
+    if (device.local === true) return;
     const now = this.clock.now();
     const devices = await readDevices(this.kv);
     const index = devices.findIndex((candidate) => candidate.id === device.id);
     const current = devices[index];
     if (index < 0 || current === undefined || current.revokedAt !== undefined) return;
-    devices[index] = { ...current, failures: 0, lastSeenAt: now.toISOString() };
+    const lastSeenMs = current.lastSeenAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(current.lastSeenAt);
+    const staleLastSeen = !Number.isFinite(lastSeenMs) || now.getTime() - lastSeenMs >= LAST_SEEN_DEBOUNCE_MS;
+    if (current.failures === 0 && current.lockedAt === undefined && !staleLastSeen) return;
+    const next: MobileDevice = { ...current, failures: 0, lastSeenAt: now.toISOString() };
+    delete next.lockedAt;
+    devices[index] = next;
     await writeDevices(this.kv, devices);
   }
 
   async recordFailure(device: MobileDevice): Promise<void> {
+    if (device.local === true) return;
     const now = this.clock.now();
     const devices = await readDevices(this.kv);
     const index = devices.findIndex((candidate) => candidate.id === device.id);
     const current = devices[index];
     if (index < 0 || current === undefined || current.revokedAt !== undefined) return;
-    const failures = current.failures + 1;
-    const locks = failures >= LOCK_THRESHOLD && current.lockedAt === undefined;
+    const lockExpired = current.lockedAt !== undefined && !isLockActive(current, now);
+    const activeLock = current.lockedAt !== undefined && !lockExpired;
+    const failures = (lockExpired ? 0 : current.failures) + 1;
+    const locks = failures >= LOCK_THRESHOLD && !activeLock;
     const updated: MobileDevice = locks
       ? { ...current, failures, lockedAt: now.toISOString() }
-      : { ...current, failures };
+      : activeLock
+        ? { ...current, failures }
+        : { ...current, failures };
+    if (!locks && !activeLock) delete updated.lockedAt;
     devices[index] = updated;
     await writeDevices(this.kv, devices);
     if (locks && this.onLocked !== undefined) {
@@ -117,12 +141,15 @@ export class AuthGate {
   }
 
   private unknownToken(now: Date): AuthResult {
-    if (now.getTime() < this.unknownBlockedUntil) return { status: 'rate_limited' };
+    if (now.getTime() < this.unknownBlockedUntil) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((this.unknownBlockedUntil - now.getTime()) / 1000));
+      return { status: 'rate_limited', retryAfterSeconds };
+    }
     if (this.unknown.over('unknown', now)) {
       this.unknownBlockedUntil = now.getTime() + UNKNOWN_WINDOW_MS;
       this.unknown.clear();
       this.log.warn('mobile: unknown-token rate limit reached');
-      return { status: 'rate_limited' };
+      return { status: 'rate_limited', retryAfterSeconds: Math.ceil(UNKNOWN_WINDOW_MS / 1000) };
     }
     return { status: 'unauthorized' };
   }

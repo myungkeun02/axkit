@@ -69,6 +69,8 @@ export class TierHarness {
 
   /** Reads the provider's model list and folds it into the lineup. `initial`: the owner just connected it. */
   async discover(id: string, key?: string, initial = false): Promise<string[]> {
+    // Providers already defined in config.json use their explicit config routes; skip paid evals for unused lineups.
+    if (!this.opts.control.usesDiscoveredLineup(id)) return [];
     const provider = this.opts.control.providerConfig(id);
     if (provider?.apiKeySecret === undefined) return [];
     const secret = key ?? (await this.opts.secrets.get(provider.apiKeySecret).catch(() => undefined));
@@ -125,16 +127,42 @@ export class TierHarness {
       const ids = models.filter((item) => item.tiers.includes(tier)).map((item) => `${providerId}/${item.model}`);
       const existing = (autoOrder[tier] ?? []).filter((id) => !id.startsWith(`${providerId}/`) || ids.includes(id));
       const merged = [...existing, ...ids.filter((id) => !existing.includes(id))];
-      const score = (id: string): number => {
-        const found = models.find((item) => `${providerId}/${item.model}` === id)?.score;
+      const scoreOf = (id: string): number => {
+        const cut = id.indexOf('/');
+        const prov = cut >= 0 ? id.slice(0, cut) : providerId;
+        const model = cut >= 0 ? id.slice(cut + 1) : id;
+        const found = settings.lineup?.[prov]?.find((item) => item.model === model)?.score;
         return found === undefined ? 0.5 : found.passed / Math.max(1, found.total);
       };
+      const familyKeyOf = (id: string): string => {
+        const cut = id.indexOf('/');
+        const prov = cut >= 0 ? id.slice(0, cut) : '';
+        const model = cut >= 0 ? id.slice(cut + 1) : id;
+        return `${prov}/${family(model)}`;
+      };
+      // Precompute per-family score & initial index so the comparator is a strict weak ordering (total preorder).
+      const famScore = new Map<string, number>();
+      const famIndex = new Map<string, number>();
+      const origIndex = new Map<string, number>();
+      merged.forEach((id, index) => {
+        origIndex.set(id, index);
+        const key = familyKeyOf(id);
+        const s = scoreOf(id);
+        const prev = famScore.get(key);
+        if (prev === undefined || s > prev) famScore.set(key, s);
+        if (!famIndex.has(key)) famIndex.set(key, index);
+      });
       merged.sort((a, b) => {
+        const fa = familyKeyOf(a);
+        const fb = familyKeyOf(b);
+        const sd = (famScore.get(fb) ?? 0.5) - (famScore.get(fa) ?? 0.5);
+        if (sd !== 0) return sd;
+        if (fa !== fb) return (famIndex.get(fa) ?? 0) - (famIndex.get(fb) ?? 0);
         const ma = a.split('/')[1] ?? a;
         const mb = b.split('/')[1] ?? b;
-        if (family(ma) === family(mb)) return newer(mb, ma);
-        // a model that did worse on the test set goes behind one that did better
-        return a.startsWith(`${providerId}/`) && b.startsWith(`${providerId}/`) ? score(b) - score(a) : 0;
+        const vd = newer(mb, ma);
+        if (vd !== 0) return vd;
+        return (origIndex.get(a) ?? 0) - (origIndex.get(b) ?? 0);
       });
       autoOrder[tier] = merged;
     }
@@ -145,7 +173,17 @@ export class TierHarness {
     const provider = this.opts.control.providerConfig(providerId);
     if (provider === undefined) return undefined;
     const result = await evaluateModel(makeProvider(provider, key), model);
-    await this.opts.ledger?.record({ at: this.opts.now(), purpose: 'llm.eval', providerId, model, usage: { inputTokens: 0, outputTokens: 0, costUsd: result.costUsd } }).catch(() => undefined);
+    await this.opts.ledger?.record({
+      at: this.opts.now(),
+      purpose: 'llm.eval',
+      providerId,
+      model,
+      usage: {
+        inputTokens: result.inputTokens ?? 0,
+        outputTokens: result.outputTokens ?? 0,
+        costUsd: result.costUsd,
+      },
+    }).catch(() => undefined);
     return result;
   }
 

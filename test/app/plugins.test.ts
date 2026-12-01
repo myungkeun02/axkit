@@ -40,13 +40,8 @@ const BASE = [
 
 const M3 = [
   'connector.web',
-      'skill.ops',
+  'skill.ops',
   'skill.spending',
-  'skill.expenses',
-  'skill.watch',
-  'skill.standing',
-  'skill.receipts',
-  'skill.trip',
   'skill.files',
   'skill.knowledge',
 ];
@@ -113,17 +108,26 @@ describe('builtinPlugins', () => {
     ]);
   });
 
-  it('adds file connectors only when opted in and lets M3 skills be switched off', () => {
+  it('adds file connectors and niche skills only when opted in, and lets default skills be switched off', () => {
     const found = ids(
       config({
         'connector.local-files': { enabled: true, folders: ['~/Documents/notes'] },
         'connector.google-drive': { enabled: true, folderIds: ['abc'] },
-        'skill.watch': { enabled: false },
+        'skill.spending': { enabled: false },
+        'skill.expenses': { enabled: true },
+        'skill.receipts': { enabled: true },
+        'skill.trip': { enabled: true },
+        'skill.watch': { enabled: true },
+        'skill.standing': { enabled: true },
       }),
     );
     expect(found).toContain('connector.local-files');
     expect(found).toContain('connector.google-drive');
-    expect(found).not.toContain('skill.watch');
+    expect(found).not.toContain('skill.spending');
+    for (const id of ['skill.expenses', 'skill.receipts', 'skill.trip', 'skill.watch', 'skill.standing']) {
+      expect(found).toContain(id);
+      expect(ids(config())).not.toContain(id);
+    }
     expect(ids(config())).not.toContain('connector.local-files');
   });
 

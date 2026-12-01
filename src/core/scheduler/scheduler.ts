@@ -19,6 +19,7 @@ interface JobState {
 }
 
 const MAX_ERROR_CHARS = 200;
+const DEFAULT_MAX_CATCHUP_CONCURRENCY = 2;
 
 interface SchedulerOptions {
   timeZone: string;
@@ -26,18 +27,24 @@ interface SchedulerOptions {
   clock?: Clock;
   /** Where the last run of each job is kept; without it the app only sees runs since this start. */
   runs?: JobRunStore;
+  /** Upper bound on concurrent missed daily catch-up jobs on start or wake-from-sleep. */
+  maxCatchUpConcurrency?: number;
 }
 
 export class TimerScheduler implements Scheduler {
   private readonly clock: Clock;
   private readonly states = new Map<string, JobState>();
   private readonly pending = new Set<Promise<void>>();
+  private readonly catchUpQueue: { state: JobState; due: number }[] = [];
+  private readonly maxCatchUpConcurrency: number;
+  private catchUpActive = 0;
   private started = false;
   private wallTimer: unknown;
   private paused: ((name: string) => Promise<boolean>) | undefined;
 
   constructor(private readonly opts: SchedulerOptions) {
     this.clock = opts.clock ?? systemClock;
+    this.maxCatchUpConcurrency = Math.max(1, opts.maxCatchUpConcurrency ?? DEFAULT_MAX_CATCHUP_CONCURRENCY);
   }
 
   setPauseCheck(paused: (name: string) => Promise<boolean>): void {
@@ -70,6 +77,7 @@ export class TimerScheduler implements Scheduler {
 
   async stop(): Promise<void> {
     this.started = false;
+    this.catchUpQueue.length = 0;
     if (this.wallTimer !== undefined) {
       this.clock.clearTimeout(this.wallTimer);
       this.wallTimer = undefined;
@@ -161,13 +169,21 @@ export class TimerScheduler implements Scheduler {
       for (const state of this.states.values()) {
         if (state.stopped || state.timer === undefined || state.nextDue > now) continue;
         this.clock.clearTimeout(state.timer);
-        void this.tick(state);
+        if (state.job.schedule.kind === 'daily') {
+          state.timer = undefined;
+          const due = state.nextDue;
+          state.nextDue = nextDueAfter(state.job.schedule, due, now, this.opts.timeZone);
+          this.arm(state);
+          this.enqueueCatchUp(state, due);
+        } else {
+          void this.tick(state);
+        }
       }
       this.armWallCheck();
     }, WALL_CHECK_MS);
   }
 
-  /** A daily run whose time passed while the server was off (within the grace window) runs once at start. */
+  /** A daily run whose time passed while the server was off (within the grace window) runs once at start, with bounded concurrency. */
   private catchUp(state: JobState): void {
     const runs = this.opts.runs;
     if (runs === undefined || state.job.schedule.kind !== 'daily') return;
@@ -177,10 +193,35 @@ export class TimerScheduler implements Scheduler {
       const due = missedDailyDue(state.job.schedule, this.clock.now(), this.opts.timeZone, last);
       if (due === undefined || state.stopped || state.running) return;
       this.opts.log.info('running a daily job missed while the server was off', { job: state.job.name, due: due.toISOString() });
-      await this.execute(state, due.getTime());
+      this.enqueueCatchUp(state, due.getTime());
     })();
     this.pending.add(check);
     void check.then(() => this.pending.delete(check));
+  }
+
+  private enqueueCatchUp(state: JobState, due: number): void {
+    if (!this.started || state.stopped) return;
+    if (this.catchUpQueue.some((item) => item.state === state)) return;
+    this.catchUpQueue.push({ state, due });
+    this.drainCatchUp();
+  }
+
+  private drainCatchUp(): void {
+    while (this.started && this.catchUpActive < this.maxCatchUpConcurrency && this.catchUpQueue.length > 0) {
+      const next = this.catchUpQueue.shift();
+      if (next === undefined || next.state.stopped) continue;
+      if (next.state.running) {
+        this.opts.log.warn('job still running; skipping this tick', { job: next.state.job.name });
+        continue;
+      }
+      this.catchUpActive += 1;
+      const run = this.execute(next.state, next.due).finally(() => {
+        this.catchUpActive -= 1;
+        this.drainCatchUp();
+      });
+      this.pending.add(run);
+      void run.then(() => this.pending.delete(run));
+    }
   }
 
   private arm(state: JobState): void {
@@ -239,6 +280,7 @@ export class TimerScheduler implements Scheduler {
     })();
     this.pending.add(task);
     void task.then(() => this.pending.delete(task));
+    await task;
   }
 
   private intervalMs(schedule: Schedule): number {

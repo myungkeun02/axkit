@@ -34,29 +34,34 @@ export class AppViews implements AppViewRegistry {
     this.views.set(view.name, view);
   }
 
-  mount(api: DeviceApi): void {
-    api.route('GET', 'capabilities', async () => ({
-      status: 200,
-      body: {
-        ok: true,
-        protocol: PROTOCOL_VERSION,
-        features: [...FEATURES, ...this.extraFeatures],
-        views: [...this.views.values()].map((view) => ({
-          name: view.name,
-          version: view.version,
-          actions: Object.keys(view.actions ?? {}),
-          ...(view.ui !== undefined ? { ui: view.ui } : {}),
-          ...(view.title !== undefined ? { title: view.title } : {}),
-          ...(view.icon !== undefined ? { icon: view.icon } : {}),
-        })),
-      },
-    }));
+  mount(api: DeviceApi, beforeServe?: () => void): void {
+    api.route('GET', 'capabilities', async () => {
+      beforeServe?.();
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          protocol: PROTOCOL_VERSION,
+          features: [...FEATURES, ...this.extraFeatures],
+          views: [...this.views.values()].map((view) => ({
+            name: view.name,
+            version: view.version,
+            actions: Object.keys(view.actions ?? {}),
+            ...(view.ui !== undefined ? { ui: view.ui } : {}),
+            ...(view.title !== undefined ? { title: view.title } : {}),
+            ...(view.icon !== undefined ? { icon: view.icon } : {}),
+          })),
+        },
+      };
+    });
     api.route('GET', 'views/:name', async ({ params, query }) => {
+      beforeServe?.();
       const view = this.views.get(params['name'] ?? '');
       if (view === undefined) return { status: 404, body: { ok: false, error: 'no_view' } };
       return this.guard(view.name, async () => ({ view: view.name, version: view.version, data: await view.read(query) }));
     });
     api.route('POST', 'views/:name/:action', async ({ params, body }) => {
+      beforeServe?.();
       const view = this.views.get(params['name'] ?? '');
       const action = view?.actions?.[params['action'] ?? ''];
       if (view === undefined || action === undefined) return { status: 404, body: { ok: false, error: 'no_view' } };

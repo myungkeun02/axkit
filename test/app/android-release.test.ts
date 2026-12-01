@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { downloadReleaseApk } from './android-release.js';
+import { downloadReleaseApk } from '../../src/app/android-release.js';
 
 const fakeFetch = (files: Record<string, Buffer | undefined>): typeof fetch =>
   (async (url: string | URL | Request) => {

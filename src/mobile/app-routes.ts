@@ -20,7 +20,10 @@ export async function appRoute(deps: BridgeServerDeps, request: IncomingMessage,
   const auth = await deps.auth.authenticate(request.headers.authorization);
   if (auth.status === 'unauthorized') return sendJson(response, 401, { ok: false });
   if (auth.status === 'locked') return sendJson(response, 423, { ok: false });
-  if (auth.status === 'rate_limited') return sendJson(response, 429, { ok: false });
+  if (auth.status === 'rate_limited') {
+    response.setHeader('Retry-After', String(auth.retryAfterSeconds));
+    return sendJson(response, 429, { ok: false });
+  }
   // Tokens baked into MacroDroid or Shortcut files only send signals; chatting and approving need the app pairing.
   if (auth.device.client !== 'app') return sendJson(response, 403, { ok: false, error: 'not_app' });
   // The local desktop token works on this Mac only: a request that reached us over the network is refused.

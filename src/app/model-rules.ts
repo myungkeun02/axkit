@@ -28,9 +28,12 @@ export function placeModel(id: string): Placement {
   return rule === undefined ? { tiers: ['standard'], note: '계열을 몰라 A 맨 뒤에 뒀어요' } : { tiers: rule.tiers, note: rule.why };
 }
 
-/** "claude-opus-5-5" → [5, 5]; "gpt-5.1-mini" → [5, 1]. Used to put a newer model of the same family first. */
+const DATE_SUFFIX = /-(?:\d{4}-\d{2}-\d{2}|\d{8})\b/g;
+
+/** "claude-opus-5-5" → [5, 5]; "gpt-5.1-mini" → [5, 1]; "gpt-5-2025-08-07" → [5]. Used to put a newer model of the same family first. */
 export function versionOf(id: string): number[] {
-  return (id.match(/\d+(?:[.-]\d+)*/)?.[0] ?? '0').split(/[.-]/).map(Number).filter((n) => n < 1000);
+  const clean = id.replace(DATE_SUFFIX, '');
+  return (clean.match(/\d+(?:[.-]\d+)*/)?.[0] ?? '0').split(/[.-]/).map(Number).filter((n) => n < 1000);
 }
 
 export function family(id: string): string {

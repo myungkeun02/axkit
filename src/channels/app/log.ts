@@ -54,6 +54,12 @@ export class AppEventLog {
     return this.state.events.filter((event) => event.seq > seq).slice(0, limit);
   }
 
+  /** Every event currently kept in the log, in seq order. */
+  async all(): Promise<readonly AppEvent[]> {
+    await this.load();
+    return [...this.state.events];
+  }
+
   async lastSeq(): Promise<number> {
     await this.load();
     return this.state.seq;

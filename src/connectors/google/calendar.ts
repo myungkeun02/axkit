@@ -17,6 +17,8 @@ const MAX_RESULTS = 50;
 /** More than this many shown calendars and the rest are left out of a listing (each one is a request). */
 const MAX_CALENDARS = 15;
 const LIST_TTL_MS = 10 * 60_000;
+const EVENTS_TTL_MS = 60_000;
+const MAX_CACHED_RANGES = 32;
 const PRIMARY: CalendarInfo = { id: 'primary', name: '기본 캘린더', primary: true, writable: true };
 
 const eventsUrl = (calendarId: string): string => `${API}/calendars/${encodeURIComponent(calendarId)}/events`;
@@ -103,8 +105,28 @@ function meetOf(raw: Record<string, unknown>): { meetLink?: string } {
  */
 export class GoogleCalendar implements CalendarReader, CalendarWriter {
   private list: { at: number; calendars: ShownCalendar[]; limited: boolean } | undefined;
+  private readonly eventsCache = new Map<string, { at: number; events: CalendarEvent[] }>();
+  private readonly inflight = new Map<string, Promise<CalendarEvent[]>>();
+  private cacheGeneration = 0;
 
   constructor(private readonly deps: GoogleCalendarOptions & { now?: () => number }) {}
+
+  private invalidateEventsCache(): void {
+    this.cacheGeneration += 1;
+    this.eventsCache.clear();
+    this.inflight.clear();
+  }
+
+  private pruneEventsCache(now: number): void {
+    for (const [key, entry] of this.eventsCache) {
+      if (now - entry.at >= EVENTS_TTL_MS) this.eventsCache.delete(key);
+    }
+    while (this.eventsCache.size >= MAX_CACHED_RANGES) {
+      const oldest = this.eventsCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.eventsCache.delete(oldest);
+    }
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
@@ -137,6 +159,29 @@ export class GoogleCalendar implements CalendarReader, CalendarWriter {
   }
 
   async listEvents(range: TimeRange): Promise<CalendarEvent[]> {
+    const key = `${range.from.getTime()}:${range.to.getTime()}`;
+    const cached = this.eventsCache.get(key);
+    if (cached !== undefined && this.now() - cached.at < EVENTS_TTL_MS) return [...cached.events];
+    const pending = this.inflight.get(key);
+    if (pending !== undefined) return [...(await pending)];
+    const generation = this.cacheGeneration;
+    const request = this.fetchEvents(range).then((events) => {
+      if (generation === this.cacheGeneration) {
+        const now = this.now();
+        this.pruneEventsCache(now);
+        this.eventsCache.set(key, { at: now, events });
+      }
+      return events;
+    });
+    this.inflight.set(key, request);
+    try {
+      return [...(await request)];
+    } finally {
+      if (this.inflight.get(key) === request) this.inflight.delete(key);
+    }
+  }
+
+  private async fetchEvents(range: TimeRange): Promise<CalendarEvent[]> {
     const shown = (await this.known()).calendars.filter((item) => item.shown).slice(0, MAX_CALENDARS);
     const named = shown.length > 1;
     const results = await Promise.allSettled(shown.map(async (calendar) => ({ calendar, events: await this.eventsOf(calendar.id, range) })));
@@ -209,6 +254,7 @@ export class GoogleCalendar implements CalendarReader, CalendarWriter {
       body: JSON.stringify(body),
     });
 
+    this.invalidateEventsCache();
     const event = toEvent(created);
     if (event === undefined) throw new Error('Google Calendar did not return the created event.');
     return { ...event, calendar: calendar.name };
